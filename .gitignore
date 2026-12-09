@@ -1,0 +1,33 @@
+# Данные и рантайм
+/data/
+*.db
+*.db-shm
+*.db-wal
+/bin/
+*.exe
+*.out
+
+# Окружение и секреты
+.env
+.env.*
+
+# Агентские / локальные инструкции (НЕ публикуем)
+AGENT_RULES.md
+AGENTS.md
+KODA.md
+.koda/
+.claude/
+.cursor/
+.github/copilot-instructions.md
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Тесты и покрытие
+coverage.out
+coverage.html
+*.test
