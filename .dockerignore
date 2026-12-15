@@ -1,0 +1,22 @@
+.git
+.gitignore
+bin/
+data/
+*.db
+*.db-shm
+*.db-wal
+coverage.out
+coverage.html
+*.test
+.env
+.env.*
+
+# Local agent instructions and IDE state
+AGENT_RULES.md
+AGENTS.md
+KODA.md
+.koda/
+.claude/
+.cursor/
+.idea/
+.vscode/
