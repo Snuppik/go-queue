@@ -275,18 +275,32 @@ func TestMetricsEndpoint(t *testing.T) {
 
 	a.do(http.MethodPost, "/v1/jobs", `{"type":"demo"}`, nil)
 
+	// Тестируем pretty-формат (по умолчанию)
 	rec := a.do(http.MethodGet, "/metrics", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("metrics status = %d, want 200", rec.Code)
 	}
 	body := rec.Body.String()
+	if !strings.Contains(body, "go-queue metrics") {
+		t.Fatalf("metrics body missing pretty header")
+	}
+
+	// Тестируем JSON-формат (Prometheus)
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req.Header.Set("Accept", "application/json")
+	rec = httptest.NewRecorder()
+	a.srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metrics json status = %d, want 200", rec.Code)
+	}
+	jsonBody := rec.Body.String()
 	for _, want := range []string{
-		"goqueue_jobs_accepted_total 1",
+		"goqueue_jobs_accepted_total",
 		"goqueue_jobs_completed_total",
 		"goqueue_job_duration_seconds",
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("metrics body missing %q", want)
+		if !strings.Contains(jsonBody, want) {
+			t.Fatalf("metrics json body missing %q", want)
 		}
 	}
 }

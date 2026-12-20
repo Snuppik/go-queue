@@ -76,7 +76,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
 	if s.metrics != nil {
-		mux.Handle("GET /metrics", s.metrics.Handler())
+		mux.Handle("GET /metrics", observ.PrettyHandler(s.metrics))
 	}
 
 	mux.HandleFunc("POST /v1/jobs", s.handleCreateJob)
@@ -182,9 +182,14 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	if j.IdempotencyKey != "" {
 		existing, err := s.st.GetByIdempotency(r.Context(), j.IdempotencyKey)
 		if err == nil {
-			writeJSON(w, http.StatusOK, map[string]any{
-				"id": existing.ID, "status": existing.Status, "duplicate": true,
-			})
+			// Return pretty format for text/plain, JSON for application/json
+			if wantsPretty(r) {
+				writePretty(w, http.StatusOK, observ.FormatJobPretty(existing))
+			} else {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"id": existing.ID, "status": existing.Status, "duplicate": true,
+				})
+			}
 			return
 		}
 		if !errors.Is(err, store.ErrNotFound) {
@@ -198,9 +203,13 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		// A concurrent request with the same idempotency key may have won the race.
 		if j.IdempotencyKey != "" {
 			if existing, gErr := s.st.GetByIdempotency(r.Context(), j.IdempotencyKey); gErr == nil {
-				writeJSON(w, http.StatusOK, map[string]any{
-					"id": existing.ID, "status": existing.Status, "duplicate": true,
-				})
+				if wantsPretty(r) {
+					writePretty(w, http.StatusOK, observ.FormatJobPretty(existing))
+				} else {
+					writeJSON(w, http.StatusOK, map[string]any{
+						"id": existing.ID, "status": existing.Status, "duplicate": true,
+					})
+				}
 				return
 			}
 		}
@@ -219,7 +228,13 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		s.metrics.Accepted.Inc()
 	}
 	s.log.Info("job accepted", "job_id", j.ID, "type", j.Type)
-	writeJSON(w, http.StatusAccepted, map[string]any{"id": j.ID, "status": j.Status})
+
+	// Return pretty format for text/plain, JSON for application/json
+	if wantsPretty(r) {
+		writePretty(w, http.StatusAccepted, observ.FormatJobPretty(j))
+	} else {
+		writeJSON(w, http.StatusAccepted, map[string]any{"id": j.ID, "status": j.Status})
+	}
 }
 
 func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
@@ -234,7 +249,13 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load job")
 		return
 	}
-	writeJSON(w, http.StatusOK, j)
+
+	// Return pretty format for text/plain, JSON for application/json
+	if wantsPretty(r) {
+		writePretty(w, http.StatusOK, observ.FormatJobPretty(j))
+	} else {
+		writeJSON(w, http.StatusOK, j)
+	}
 }
 
 func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
@@ -262,7 +283,13 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to list jobs")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+
+	// Return pretty format for text/plain, JSON for application/json
+	if wantsPretty(r) {
+		writePretty(w, http.StatusOK, observ.FormatJobsTable(jobs))
+	} else {
+		writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+	}
 }
 
 func (s *Server) handleDemoFail(w http.ResponseWriter, r *http.Request) {
@@ -315,4 +342,18 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writePretty(w http.ResponseWriter, code int, text string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(code)
+	_, _ = w.Write([]byte(text))
+}
+
+// wantsPretty возвращает true, если клиент просит текстовый формат.
+// По умолчанию (Accept: */*) возвращает JSON для совместимости.
+// Для pretty нужно явно указать Accept: text/plain.
+func wantsPretty(r *http.Request) bool {
+	accept := r.Header.Get("Accept")
+	return strings.Contains(accept, "text/plain")
 }
