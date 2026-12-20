@@ -114,6 +114,7 @@ curl -X POST localhost:8080/v1/demo/slow -d '{"on":true}'
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — устройство и модель конкурентности.
 - [`docs/API.md`](docs/API.md) — HTTP API.
+- [`docs/USAGE.md`](docs/USAGE.md) — сценарии использования (от базовой задачи до сбоев и восстановления).
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) — план по дням, MVP vs после защиты.
 - [`docs/DEMO.md`](docs/DEMO.md) — сценарий показа декану.
 

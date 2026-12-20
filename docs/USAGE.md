@@ -1,0 +1,284 @@
+# go-queue — Сценарии использования
+
+Практические примеры работы с очередью: от базовой постановки задачи до
+имитации сбоев, ретраев, circuit breaker и восстановления после рестарта.
+
+Базовый URL: `http://localhost:8080`
+Формат данных: JSON (`Content-Type: application/json`).
+
+> Во всех примерах `<id>` — это UUID задачи, который возвращает `POST /v1/jobs`.
+> В bash угловые скобки — это редирект, поэтому подставляйте реальный ID **без** `< >`.
+
+---
+
+## 0. Подготовка
+
+Запуск сервера локально:
+
+```bash
+go run ./cmd/server
+```
+
+Или в Docker:
+
+```bash
+docker compose up --build
+```
+
+В логе при старте видно: воркеры стартовали, очередь пуста, сервер слушает `:8080`.
+
+Полезные переменные окружения:
+
+```bash
+# отключить rate limit (удобно для нагрузочных примеров)
+RATE_LIMIT_RPS=0 go run ./cmd/server
+
+# больше воркеров и очередь
+WORKERS=8 QUEUE_SIZE=2048 go run ./cmd/server
+```
+
+Проверка, что сервер жив:
+
+```bash
+curl http://localhost:8080/healthz     # 200
+curl http://localhost:8080/readyz      # 200 (503 во время shutdown / при проблемах с БД)
+```
+
+---
+
+## 1. Поставить задачу и посмотреть статус
+
+**Создать задачу:**
+
+```bash
+curl -X POST http://localhost:8080/v1/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"type":"demo","payload":{"hello":"world"}}'
+```
+
+Ответ:
+
+```json
+{"id":"3e9b8187-2c51-419a-9db9-17039a348573","status":"queued"}
+```
+
+**Проверить статус** (подставьте свой ID):
+
+```bash
+curl http://localhost:8080/v1/jobs/3e9b8187-2c51-419a-9db9-17039a348573
+```
+
+Ответ (по мере исполнения `status` меняется `queued` → `running` → `done`):
+
+```json
+{
+  "id": "3e9b8187-2c51-419a-9db9-17039a348573",
+  "type": "demo",
+  "payload": {"hello":"world"},
+  "status": "done",
+  "attempts": 1,
+  "created_at": "2026-12-19T10:00:00Z",
+  "updated_at": "2026-12-19T10:00:01Z"
+}
+```
+
+**Задача обеспечивает тип `type` из зарегистрированных:**
+`demo`, `email` (оба обрабатываются demo-обработчиком).
+
+---
+
+## 2. Идемпотентность (не создавать дубли)
+
+Передайте заголовок `Idempotency-Key` — повторный POST с тем же ключом вернёт
+существующую задачу, а не создаст новую:
+
+```bash
+curl -X POST http://localhost:8080/v1/jobs \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: order-42" \
+  -d '{"type":"email","payload":{"to":"user@example.com"}}'
+```
+
+Повторный запрос с тем же ключом:
+
+```json
+{"id":"...","status":"done","duplicate":true}
+```
+
+---
+
+## 3. Список задач и фильтр по статусу
+
+```bash
+# все задачи (до 50)
+curl "http://localhost:8080/v1/jobs?limit=50"
+
+# только упавшие
+curl "http://localhost:8080/v1/jobs?status=failed"
+
+# только завершённые
+curl "http://localhost:8080/v1/jobs?status=done"
+```
+
+Возможные статусы: `queued` | `running` | `done` | `failed`.
+
+---
+
+## 4. Нагрузка и backpressure
+
+Очередь ограничена (`QUEUE_SIZE`). При переполнении `POST` блокируется
+(backpressure) — producer ждёт, а не падает с OOM.
+
+```bash
+for i in $(seq 1 200); do
+  curl -s -X POST http://localhost:8080/v1/jobs \
+    -H "Content-Type: application/json" \
+    -d '{"type":"demo","payload":{"n":'$i'}}' >/dev/null &
+done; wait
+```
+
+Глубину очереди и активность воркеров видно в метриках:
+
+```bash
+curl -s http://localhost:8080/metrics | grep goqueue
+```
+
+> При стандартном `RATE_LIMIT_RPS=100` часть запросов вернёт `429 Too Many Requests`.
+> Это работа rate limiter'а, а не сбой. Запустите с `RATE_LIMIT_RPS=0`, если лимит не нужен.
+
+---
+
+## 5. Ретраи с backoff
+
+Если задача упала, она перезапускается с экспоненциальным backoff + jitter
+до `MAX_ATTEMPTS` попыток (по умолчанию 5). После исчерпания лимита — статус `failed`.
+
+Посмотреть, сколько попыток уже сделано:
+
+```bash
+curl http://localhost:8080/v1/jobs/<id>
+```
+
+Поле `attempts` растёт с каждой попыткой. В метриках — исходы:
+
+```bash
+curl -s http://localhost:8080/metrics | grep goqueue_jobs_completed_total
+```
+
+(`result` = `done` | `retry` | `deferred` | `failed`)
+
+---
+
+## 6. Circuit breaker — имитация отказов внешнего сервиса
+
+Включить «сломанный» режим обработчика:
+
+```bash
+curl -X POST http://localhost:8080/v1/demo/fail -d '{"on":true}'
+```
+
+Отправить задачи:
+
+```bash
+for i in $(seq 1 10); do
+  curl -s -X POST http://localhost:8080/v1/jobs \
+    -H "Content-Type: application/json" \
+    -d '{"type":"demo","payload":{"n":'$i'}}' >/dev/null
+done
+```
+
+Что происходит: после 3 ошибок breaker переходит в `open`. Дальнейшие задачи
+**откладываются без расхода попытки** (`attempts` не растёт), воркеры не зависают.
+
+Проверить состояние breaker'а:
+
+```bash
+curl -s http://localhost:8080/metrics | grep goqueue_breaker_state
+# 0 = closed, 1 = half-open, 2 = open
+```
+
+Выключить «поломку»:
+
+```bash
+curl -X POST http://localhost:8080/v1/demo/fail -d '{"on":false}'
+```
+
+Через cooldown (~3s) breaker перейдёт `half-open` → `closed`, задачи доедут.
+
+---
+
+## 7. Имитация медленного обработчика
+
+```bash
+curl -X POST http://localhost:8080/v1/demo/slow -d '{"on":true}'
+```
+
+Каждая задача теперь выполняется ~300ms — удобно, чтобы увидеть `running` и
+проверить graceful shutdown / recovery.
+
+Выключить:
+
+```bash
+curl -X POST http://localhost:8080/v1/demo/slow -d '{"on":false}'
+```
+
+---
+
+## 8. Graceful shutdown и восстановление после рестарта
+
+1. Включите медленный режим (см. выше) и отправьте несколько задач.
+2. Остановите сервер во время исполнения: `Ctrl+C` (локально) или `docker stop`.
+   В логе: `/readyz` → 503, `workers drained`, `stopped cleanly`.
+3. Запустите снова — в логе **`recovered jobs from store`**: незавершённые задачи
+   подняты из SQLite и доисполнены.
+
+Жёсткий сбой для проверки durability:
+
+```bash
+# локально (Linux/WSL) — убить процесс
+pkill -9 server
+
+# Windows
+taskkill /F /IM server.exe
+```
+
+После повторного запуска задачи всё равно восстановятся из `data/go-queue.db`.
+
+---
+
+## 9. Метрики и наблюдаемость
+
+```bash
+curl -s http://localhost:8080/metrics | grep goqueue
+```
+
+| метрика                                | смысл                                         |
+|----------------------------------------|-----------------------------------------------|
+| `goqueue_jobs_accepted_total`          | принято задач                                 |
+| `goqueue_jobs_completed_total{result}` | исходы: `done`, `retry`, `deferred`, `failed` |
+| `goqueue_job_duration_seconds`         | длительность попытки (histogram)              |
+| `goqueue_requests_rate_limited_total`  | отклонено rate limiter'ом                     |
+| `goqueue_queue_depth`                  | задач в in-memory очереди                     |
+| `goqueue_workers_active`               | воркеров выполняют задачу сейчас              |
+| `goqueue_breaker_state`                | 0=closed, 1=half-open, 2=open                 |
+
+Служебные эндпоинты:
+
+| путь       | назначение                                   |
+|------------|----------------------------------------------|
+| `/healthz` | liveness — процесс жив                       |
+| `/readyz`  | readiness — готов принимать (503 при дренаже) |
+| `/metrics` | Prometheus-метрики                           |
+
+---
+
+## 10. Типовые коды ответов
+
+| код | когда                                                        |
+|-----|--------------------------------------------------------------|
+| 202 | задача принята                                               |
+| 200 | дубликат по `Idempotency-Key`                                |
+| 400 | невалидное тело / неизвестный `type` / `payload` не объект   |
+| 404 | задача не найдена                                            |
+| 429 | сработал rate limiter (есть заголовок `Retry-After`)         |
+| 503 | идёт graceful shutdown или очередь/БД недоступны             |
