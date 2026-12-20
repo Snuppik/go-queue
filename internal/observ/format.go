@@ -76,7 +76,8 @@ func FormatMetricsPretty(metrics map[string]float64) string {
 	var sb strings.Builder
 
 	sb.WriteString("📊 go-queue metrics\n")
-	sb.WriteString(strings.Repeat("─", 40) + "\n")
+	sb.WriteString(strings.Repeat("─", 40))
+	sb.WriteString("\n")
 
 	// Accepted & Completed
 	if v, ok := metrics["accepted_total"]; ok {
@@ -112,7 +113,7 @@ func FormatMetricsPretty(metrics map[string]float64) string {
 		case 2:
 			state = "open"
 		}
-		sb.WriteString(formatMetricLine("Circuit breaker", fmt.Sprintf("%s", state)))
+		sb.WriteString(formatMetricLine("Circuit breaker", state))
 	}
 
 	// Rate limited

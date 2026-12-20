@@ -24,7 +24,8 @@ func PrettyHandler(m *Metrics) http.Handler {
 
 		var sb strings.Builder
 		sb.WriteString("📊 go-queue metrics\n")
-		sb.WriteString(strings.Repeat("─", 50) + "\n\n")
+		sb.WriteString(strings.Repeat("─", 50))
+		sb.WriteString("\n\n")
 
 		writePrettyMetrics(&sb, m)
 		_, _ = w.Write([]byte(sb.String()))

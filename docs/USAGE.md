@@ -27,7 +27,34 @@ docker compose up --build
 
 В логе при старте видно: воркеры стартовали, очередь пуста, сервер слушает `:8080`.
 
-Полезные переменные окружения:
+Проверка, что сервер жив:
+
+```bash
+curl http://localhost:8080/healthz     # 200
+curl http://localhost:8080/readyz      # 200 (503 во время shutdown / при проблемах с БД)
+```
+
+---
+
+## 0.1. Настройка через переменные окружения
+
+Программа не имеет CLI-флагов — вся конфигурация задаётся **переменными окружения**.
+Все параметры имеют значения по умолчанию, поэтому запуск `go run ./cmd/server` работает
+без настройки.
+
+| Переменная          | По умолчанию         | Описание                                                       |
+|---------------------|----------------------|----------------------------------------------------------------|
+| `ADDR`              | `:8080`              | Адрес и порт HTTP-сервера (например `127.0.0.1:9090`)           |
+| `WORKERS`           | `4`                  | Число воркеров (goroutine), исполняющих задачи                 |
+| `QUEUE_SIZE`        | `1024`               | Ёмкость in-memory очереди (буфер канала)                       |
+| `DB_PATH`           | `./data/go-queue.db` | Путь к файлу SQLite (каталог создаётся автоматически)          |
+| `MAX_ATTEMPTS`      | `5`                  | Максимум попыток на задачу; после — статус `failed`            |
+| `SHUTDOWN_TIMEOUT`  | `10s`                | Сколько ждать дренажа очереди при остановке (Go duration)     |
+| `RATE_LIMIT_RPS`    | `100`                | Лимит приёма задач, req/s (token bucket); `0` — выключен        |
+| `DEMO_FAIL`         | `0`                  | `1` — стартовать с включённым fail-режимом демо-обработчика    |
+| `DEMO_SLOW`         | `0`                  | `1` — стартовать с включённой задержкой демо-обработчика       |
+
+Примеры запуска с настройками:
 
 ```bash
 # отключить rate limit (удобно для нагрузочных примеров)
@@ -35,14 +62,105 @@ RATE_LIMIT_RPS=0 go run ./cmd/server
 
 # больше воркеров и очередь
 WORKERS=8 QUEUE_SIZE=2048 go run ./cmd/server
+
+# свой адрес и путь к БД
+ADDR=127.0.0.1:9090 DB_PATH=./tmp/test.db go run ./cmd/server
 ```
 
-Проверка, что сервер жив:
+В PowerShell (Windows) переменные задаются так:
+
+```powershell
+$env:WORKERS = "8"
+$env:RATE_LIMIT_RPS = "0"
+go run ./cmd/server
+```
+
+> **Примечание.** Переменные `DEMO_FAIL` / `DEMO_SLOW` можно переключать и на лету
+> через HTTP-эндпоинты `/v1/demo/fail` и `/v1/demo/slow` (см. разделы 6–7).
+
+---
+
+## 0.2. Формат вывода: JSON или human-readable
+
+API совместим с двумя форматам вывода. Выбор определяется заголовком `Accept`:
+
+| `Accept`               | Формат вывода                                          |
+|------------------------|--------------------------------------------------------|
+| `*/*` или не задан     | **JSON** (по умолчанию, для программ и интеграций)     |
+| `application/json`     | **JSON**                                               |
+| `text/plain`           | **Человекочитаемый** (таблицы, эмодзи, отступы)        |
+
+### Pretty-вывод задач
 
 ```bash
-curl http://localhost:8080/healthz     # 200
-curl http://localhost:8080/readyz      # 200 (503 во время shutdown / при проблемах с БД)
+# Таблица всех задач
+curl -H "Accept: text/plain" http://localhost:8080/v1/jobs
+
+# Отдельная задача детально
+curl -H "Accept: text/plain" http://localhost:8080/v1/jobs/<id>
 ```
+
+Пример таблицы:
+
+```
+ID           TYPE  STATUS  ATTEMPTS  CREATED
+--           ----  ------  --------  -------
+e9ac6f01...  demo  ✅ done  1         08:46:12
+dcdc1bc4...  demo  ✅ done  1         08:24:09
+
+Total: 2 job(s)
+```
+
+Пример детальной карточки задачи:
+
+```
+  ID:          e9ac6f01-3c88-43cb-a0d9-50889774da39
+  Type:        demo
+  Status:      ✅ done
+  Attempts:    1
+  Payload:     {"test":1}
+  Next Run:    2026-12-20 08:46:12
+  Created:     2026-12-20 08:46:12
+  Updated:     2026-12-20 08:46:12
+```
+
+Статусы отображаются с эмодзи: ⏳ queued, 🔄 running, ✅ done, ❌ failed.
+
+### Pretty-вывод метрик
+
+Для `/metrics` **pretty-формат включён по умолчанию**:
+
+```bash
+# Pretty-сводка
+curl http://localhost:8080/metrics
+
+# Prometheus-формат (для scrape-инструментов)
+curl -H "Accept: application/json" http://localhost:8080/metrics | grep goqueue
+```
+
+Пример pretty-сводки:
+
+```
+📊 go-queue metrics
+──────────────────────────────────────────────────
+
+  Accepted jobs:        135
+  Completed jobs:       135
+
+  Queue depth:          0
+  Active workers:       0
+  Circuit breaker:      closed
+  Rate limited:         72
+```
+
+> Важно: для `/metrics` **логика инвертирована** относительно `/v1/jobs*`:
+> текст — по умолчанию (удобно для человека), а `Accept: application/json` возвращает
+> стандартный Prometheus-формат (нужен для Grafana/Prometheus).
+
+### Идемпотентность + pretty
+
+При повторном `POST` с `Idempotency-Key` и `Accept: text/plain` вернётся pretty-карточка
+существующей задачи (вместо JSON с `duplicate: true`).
 
 ---
 
