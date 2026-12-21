@@ -244,6 +244,9 @@ func (s *Store) Recover(ctx context.Context) ([]job.Job, error) {
 }
 
 // MarkRunning moves a job to running and increments its attempts.
+// The attempt counter is only consumed for attempts that actually execute the
+// handler. Jobs deferred by the circuit breaker (handler never ran) are rolled
+// back via MarkDeferred, so the counter reflects real executions.
 func (s *Store) MarkRunning(ctx context.Context, id string) error {
 	return s.execOne(ctx,
 		`UPDATE jobs SET status=?, attempts=attempts+1, updated=? WHERE id=?`,

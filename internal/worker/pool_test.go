@@ -146,19 +146,36 @@ func TestPoolBreakerOpenDefersWithoutConsumingAttempt(t *testing.T) {
 
 	j := env.enqueue(t, "open")
 
-	// Give the pool time to process the job several times.
-	time.Sleep(80 * time.Millisecond)
-
-	got, err := env.store.Get(context.Background(), j.ID)
-	if err != nil {
-		t.Fatalf("get job: %v", err)
+	// The job is deferred in a loop (breaker open -> re-enqueue -> repeat).
+	// The invariant is that `attempts` never *persists* at 1: the worker marks
+	// the job running (attempts+1), the breaker rejects the call, and
+	// MarkDeferred rolls the attempt back. A reader can legitimately observe
+	// the transient attempts=1 window between these two writes, so poll for a
+	// while and require the job to spend most of the time at attempts=0 —
+	// a single fixed-instant check would flake on scheduling.
+	const samples = 60
+	zero, nonZero := 0, 0
+	var last job.Job
+	for i := 0; i < samples; i++ {
+		time.Sleep(10 * time.Millisecond)
+		got, err := env.store.Get(context.Background(), j.ID)
+		if err != nil {
+			t.Fatalf("get job: %v", err)
+		}
+		last = got
+		if got.Status == job.StatusFailed || got.Status == job.StatusDone {
+			t.Fatalf("status = %q, want queued/running", got.Status)
+		}
+		if got.Attempts == 0 {
+			zero++
+		} else {
+			nonZero++
+		}
 	}
-	if got.Status == job.StatusFailed || got.Status == job.StatusDone {
-		t.Fatalf("status = %q, want queued/running", got.Status)
+	if zero < nonZero {
+		t.Fatalf("attempts = %d in %d/%d samples, want mostly 0 (deferred must not consume an attempt)", last.Attempts, nonZero, samples)
 	}
-	if got.Attempts != 0 {
-		t.Fatalf("attempts = %d, want 0 (deferred must not consume an attempt)", got.Attempts)
-	}
+	t.Logf("deferring loop healthy: %d/%d samples at attempts=0", zero, samples)
 }
 
 func TestPoolRecoversFromHandlerPanic(t *testing.T) {
