@@ -172,7 +172,7 @@ func TestIdempotency(t *testing.T) {
 		t.Fatalf("queue len = %d, want 1", a.queue.Len())
 	}
 
-	jobs, err := a.store.List(context.Background(), "", 10)
+	jobs, err := a.store.List(context.Background(), "", "", 10)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -144,7 +145,7 @@ func TestList(t *testing.T) {
 		t.Fatalf("mark done: %v", err)
 	}
 
-	all, err := st.List(ctx, "", 10)
+	all, err := st.List(ctx, "", "", 10)
 	if err != nil {
 		t.Fatalf("list all: %v", err)
 	}
@@ -155,7 +156,7 @@ func TestList(t *testing.T) {
 		t.Fatalf("first = %q, want newest j3", all[0].ID)
 	}
 
-	done, err := st.List(ctx, string(job.StatusDone), 10)
+	done, err := st.List(ctx, string(job.StatusDone), "", 10)
 	if err != nil {
 		t.Fatalf("list done: %v", err)
 	}
@@ -163,7 +164,7 @@ func TestList(t *testing.T) {
 		t.Fatalf("done = %+v, want [j2]", done)
 	}
 
-	limited, err := st.List(ctx, "", 1)
+	limited, err := st.List(ctx, "", "", 1)
 	if err != nil {
 		t.Fatalf("list limited: %v", err)
 	}
@@ -171,12 +172,54 @@ func TestList(t *testing.T) {
 		t.Fatalf("len(limited) = %d, want 1", len(limited))
 	}
 
-	empty, err := st.List(ctx, string(job.StatusFailed), 10)
+	empty, err := st.List(ctx, string(job.StatusFailed), "", 10)
 	if err != nil {
 		t.Fatalf("list failed: %v", err)
 	}
 	if empty == nil || len(empty) != 0 {
 		t.Fatalf("expected non-nil empty slice, got %#v", empty)
+	}
+}
+
+func TestListByType(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+
+	// Create jobs with different types
+	for i, jType := range []string{"demo", "email", "demo"} {
+		j := newJob(fmt.Sprintf("j%d", i), job.StatusQueued)
+		j.Type = jType
+		if _, err := st.Create(ctx, j); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+	}
+
+	demoJobs, err := st.List(ctx, "", "demo", 10)
+	if err != nil {
+		t.Fatalf("list demo: %v", err)
+	}
+	if len(demoJobs) != 2 {
+		t.Fatalf("len(demo) = %d, want 2", len(demoJobs))
+	}
+
+	emailJobs, err := st.List(ctx, "", "email", 10)
+	if err != nil {
+		t.Fatalf("list email: %v", err)
+	}
+	if len(emailJobs) != 1 {
+		t.Fatalf("len(email) = %d, want 1", len(emailJobs))
+	}
+
+	// Combined filter: status + type
+	if err := st.MarkDone(ctx, "j0"); err != nil {
+		t.Fatalf("mark done: %v", err)
+	}
+	doneDemo, err := st.List(ctx, string(job.StatusDone), "demo", 10)
+	if err != nil {
+		t.Fatalf("list done+demo: %v", err)
+	}
+	if len(doneDemo) != 1 || doneDemo[0].ID != "j0" {
+		t.Fatalf("done+demo = %+v, want [j0]", doneDemo)
 	}
 }
 

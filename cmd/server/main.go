@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
+	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
@@ -23,6 +25,17 @@ func main() {
 }
 
 func run() int {
+	// --- CLI flags ---------------------------------------------------------
+	var showHelp bool
+	flag.BoolVar(&showHelp, "h", false, "show help and exit")
+	flag.BoolVar(&showHelp, "help", false, "show help and exit")
+	flag.Parse()
+
+	if showHelp {
+		printHelp()
+		return 0
+	}
+
 	cfg := config.Load()
 	log := observ.NewLogger()
 
@@ -188,4 +201,45 @@ func run() int {
 func deadlineOf(ctx context.Context) time.Time {
 	deadline, _ := ctx.Deadline()
 	return deadline
+}
+
+func printHelp() {
+	fmt.Println(`go-queue — отказоустойчивая очередь задач с worker-пулом
+
+USAGE:
+    go-queue [flags]
+
+FLAGS:
+    -h, --help    show this help and exit
+
+CONFIGURATION (environment variables):
+    ADDR              HTTP listen address (default: :8080)
+    WORKERS           Number of worker goroutines (default: 4)
+    QUEUE_SIZE        In-memory queue capacity (default: 1024)
+    DB_PATH           SQLite database path (default: ./data/go-queue.db)
+    MAX_ATTEMPTS      Max retry attempts per job (default: 5)
+    SHUTDOWN_TIMEOUT  Graceful drain timeout (default: 10s)
+    RATE_LIMIT_RPS    Request rate limit, 0 = disabled (default: 100)
+    DEMO_FAIL         1 = start with fail mode enabled (default: 0)
+    DEMO_SLOW         1 = start with slow mode enabled (default: 0)
+
+EXAMPLES:
+    go run ./cmd/server
+    RATE_LIMIT_RPS=0 WORKERS=8 go run ./cmd/server
+    ADDR=127.0.0.1:9090 DB_PATH=./tmp/test.db go run ./cmd/server
+
+API:
+    POST /v1/jobs           Create job
+    GET  /v1/jobs           List jobs (?status=&type=&limit=)
+    GET  /v1/jobs/{id}      Get job status
+    GET  /metrics           Prometheus metrics (pretty by default)
+    GET  /healthz           Liveness check
+    GET  /readyz            Readiness check
+
+OUTPUT FORMATS:
+    Accept: */* or unset    JSON (default)
+    Accept: text/plain      Human-readable table
+    Accept: application/json  JSON (for /metrics)
+
+For more details, see docs/USAGE.md`)
 }

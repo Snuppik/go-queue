@@ -267,6 +267,14 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	jobType := strings.TrimSpace(query.Get("type"))
+	if jobType != "" {
+		if _, ok := s.types[jobType]; !ok {
+			writeError(w, http.StatusBadRequest, "invalid type filter")
+			return
+		}
+	}
+
 	limit := 50
 	if raw := query.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -277,7 +285,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		limit = n
 	}
 
-	jobs, err := s.st.List(r.Context(), status, limit)
+	jobs, err := s.st.List(r.Context(), status, jobType, limit)
 	if err != nil {
 		s.log.Error("list jobs failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "failed to list jobs")

@@ -159,8 +159,8 @@ func (s *Store) GetByIdempotency(ctx context.Context, key string) (job.Job, erro
 	return j, nil
 }
 
-// List returns jobs filtered by status (empty = all) up to limit.
-func (s *Store) List(ctx context.Context, status string, limit int) ([]job.Job, error) {
+// List returns jobs filtered by status and/or type (empty = all) up to limit.
+func (s *Store) List(ctx context.Context, status, jobType string, limit int) ([]job.Job, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -169,16 +169,27 @@ func (s *Store) List(ctx context.Context, status string, limit int) ([]job.Job, 
 	}
 
 	var (
-		rows *sql.Rows
-		err  error
+		conditions []string
+		args       []any
 	)
-	if status == "" {
-		rows, err = s.db.QueryContext(ctx,
-			`SELECT `+jobColumns+` FROM jobs ORDER BY created DESC LIMIT ?`, limit)
-	} else {
-		rows, err = s.db.QueryContext(ctx,
-			`SELECT `+jobColumns+` FROM jobs WHERE status=? ORDER BY created DESC LIMIT ?`, status, limit)
+
+	if status != "" {
+		conditions = append(conditions, "status=?")
+		args = append(args, status)
 	}
+	if jobType != "" {
+		conditions = append(conditions, "type=?")
+		args = append(args, jobType)
+	}
+
+	query := `SELECT ` + jobColumns + ` FROM jobs`
+	if len(conditions) > 0 {
+		query += ` WHERE ` + strings.Join(conditions, ` AND `)
+	}
+	query += ` ORDER BY created DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list jobs: %w", err)
 	}

@@ -67,11 +67,17 @@ Idempotency-Key: <опционально, строка>
 
 ## GET /v1/jobs
 
-Список задач (для демо/отладки), фильтр по статусу.
+Список задач (для демо/отладки), фильтр по статусу и типу.
 
 ```
-GET /v1/jobs?status=failed&limit=50
+GET /v1/jobs?status=failed&type=demo&limit=50
 ```
+
+Параметры:
+- `status` — фильтр по статусу (`queued` | `running` | `done` | `failed`)
+- `type` — фильтр по типу задачи (`demo` | `email`)
+- `limit` — максимальное число задач (по умолчанию 50, максимум 1000)
+
 **Ответ `200`**
 ```json
 { "jobs": [ { "id": "...", "type": "...", "status": "failed", "attempts": 3 } ] }
